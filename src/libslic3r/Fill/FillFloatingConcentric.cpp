@@ -152,10 +152,14 @@ static ExtrusionPaths floating_thick_polyline_to_extrusion_paths(const FloatingT
                     assert(width.size() == segments * 2);
                 }
 
+                // `line` refers into `lines`: the erase moves the next line into its slot and an
+                // insert can reallocate, so copy its flags first.
+                const bool is_a_floating = line.is_a_floating;
+                const bool is_b_floating = line.is_b_floating;
                 // delete this line and insert new ones
                 lines.erase(lines.begin() + i);
                 for (size_t j = 0; j < segments; ++j) {
-                    FloatingThickline new_line(pp[j], pp[j + 1],width[2 * j],width[2 * j+1], line.is_a_floating,line.is_b_floating);
+                    FloatingThickline new_line(pp[j], pp[j + 1],width[2 * j],width[2 * j+1], is_a_floating, is_b_floating);
                     lines.insert(lines.begin() + i + j, new_line);
                 }
                 --i;
@@ -693,9 +697,12 @@ FloatingThickPolylines FillFloatingConcentric::resplit_order_loops(Point curr_po
             Polyline polyline = thick_polyline;
             auto bbox_line = get_extents(polyline);
 
+            // EdgeGrid keeps pointers into the contours it is given, so they must outlive the grid.
+            // Passing a braced temporary left it reading freed memory in has_intersecting_edges().
+            const std::vector<Points> contours{ polyline.points };
             EdgeGrid::Grid grid;
             grid.set_bbox(bbox_line);
-            grid.create({ polyline.points }, scaled<coord_t>(10.), !all_extrusions[idx]->is_closed);
+            grid.create(contours, scaled<coord_t>(10.), !all_extrusions[idx]->is_closed);
             if (grid.has_intersecting_edges())
                 is_self_intersect = true;
         }
