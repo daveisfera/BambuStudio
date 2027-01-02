@@ -3,6 +3,9 @@ name: Windows tests
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - ci/windows-tests-trial
 
 concurrency:
   group: windows-tests-${{ github.event.pull_request.number || github.ref }}
