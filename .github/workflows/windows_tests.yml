@@ -1,0 +1,100 @@
+# Build the app and the C++ tests with MSVC, and run the tests.
+name: Windows tests
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows_tests:
+    name: Unit tests (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          lfs: 'true'
+
+      - name: Setup MSVC
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Install pkgconfig
+        run: choco install pkgconfiglite
+
+      # Same key and path as build_check_cache.yml, so this reuses the deps that the build
+      # workflow cached for the target branch. The path is part of what identifies a cache, so
+      # it has to be spelled the same way too.
+      # Restore and save are separate steps so that the deps are cached as soon as they are
+      # built, even when a later step fails.
+      - name: Restore deps
+        id: deps
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/deps/build/BambuStudio_dep
+          key: windows-latest-cache-bambustudio_deps-build-${{ hashFiles('deps/**') }}
+
+      # Keep in step with "Build on Windows" in build_deps.yml.
+      - name: Build deps
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          choco install strawberryperl
+          mkdir deps\build\BambuStudio_dep
+          cd deps\build
+          cmake ../ -G "Visual Studio 18 2026" -A x64 -DDESTDIR="./BambuStudio_dep" -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild /m ALL_BUILD.vcxproj
+
+      - name: Save deps
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ github.workspace }}/deps/build/BambuStudio_dep
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # Keep in step with "Build slicer Win" in build_bambu.yml.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 18 2026" -A X64
+          -DBBL_RELEASE_TO_PUBLIC=1
+          -DBBL_INTERNAL_TESTING=0
+          "-DCMAKE_PREFIX_PATH=${{ github.workspace }}\deps\build\BambuStudio_dep\usr\local"
+          -DCMAKE_BUILD_TYPE=Release
+          "-DWIN10SDK_PATH=C:/Program Files (x86)/Windows Kits/10/Include/10.0.22000.0"
+          -DSLIC3R_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release -- -m "-flp:logfile=${{ github.workspace }}\build.log;verbosity=minimal"
+
+      # The tests link with /FORCE:UNRESOLVED, so a missing symbol is only a warning here and a
+      # crash when a test reaches it.
+      - name: List unresolved symbols
+        if: ${{ !cancelled() }}
+        run: |
+          if (Test-Path build.log) {
+            Select-String -Path build.log -Pattern 'LNK2001|LNK2019' | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique
+          }
+
+      # The app gets its DLLs copied next to it; the tests find them on the PATH.
+      - name: Run tests
+        run: |
+          $deps = "${{ github.workspace }}\deps"
+          $local = "$deps\build\BambuStudio_dep\usr\local"
+          $env:PATH = (@(
+            "$local\bin", "$local\bin\occt",
+            "$deps\GMP\gmp\lib\win64", "$deps\MPFR\mpfr\lib\win64", "$deps\WebView2\lib\win64"
+          ) -join ';') + ";$env:PATH"
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 600
+
+      - name: Upload logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-tests-logs
+          path: |
+            build.log
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
